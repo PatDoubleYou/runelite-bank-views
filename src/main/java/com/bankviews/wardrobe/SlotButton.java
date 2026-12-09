@@ -47,7 +47,9 @@ class SlotButton extends JToggleButton
 	void setIcon(BufferedImage image)
 	{
 		BufferedImage argb = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_ARGB);
-		argb.getGraphics().drawImage(image, 0, 0, null);
+		Graphics paint = argb.getGraphics();
+		paint.drawImage(image, 0, 0, null);
+		paint.dispose();
 		icon = BRIGHTEN.filter(argb, null);
 		repaint();
 	}

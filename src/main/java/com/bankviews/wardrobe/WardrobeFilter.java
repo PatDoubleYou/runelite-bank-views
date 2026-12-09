@@ -110,7 +110,7 @@ public class WardrobeFilter
 
 	boolean matchesName(WardrobeItem item)
 	{
-		return nameText.isEmpty() || item.getName().toLowerCase(Locale.ROOT).contains(nameText);
+		return nameText.isEmpty() || item.getLowerName().contains(nameText);
 	}
 
 	/** @param itemColours the item's colours, or null if they haven't been worked out yet */

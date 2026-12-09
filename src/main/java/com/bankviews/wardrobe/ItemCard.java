@@ -17,6 +17,7 @@ import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.SwingConstants;
+import javax.swing.SwingUtilities;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.ui.ColorScheme;
 import net.runelite.client.ui.FontManager;
@@ -120,7 +121,15 @@ class ItemCard extends JPanel
 		picture.setText(null);
 		picture.setIcon(null);
 		AsyncBufferedImage image = itemManager.getImage(info.getId());
-		image.onLoaded(() -> picture.setIcon(new ImageIcon(doubleSize(image))));
+		int shownId = info.getId();
+		// The icon may finish loading on the client thread, after another item was picked.
+		image.onLoaded(() -> SwingUtilities.invokeLater(() ->
+		{
+			if (itemId == shownId)
+			{
+				picture.setIcon(new ImageIcon(doubleSize(image)));
+			}
+		}));
 		picture.setIcon(new ImageIcon(doubleSize(image)));
 
 		name.setText("<html><center>" + escape(info.getName()) + "</center></html>");

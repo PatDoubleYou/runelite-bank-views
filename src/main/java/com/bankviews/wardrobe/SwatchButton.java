@@ -36,11 +36,6 @@ class SwatchButton extends JToggleButton
 		setToolTipText(colour.getDisplayName());
 	}
 
-	NamedColour getColour()
-	{
-		return colour;
-	}
-
 	/** @param count items with this colour, or -1 if unknown */
 	void setCount(int count)
 	{

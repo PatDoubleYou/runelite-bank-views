@@ -87,7 +87,7 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 	/** Script callback the bank runs once per item while a search is active. */
 	private static final String BANK_SEARCH_FILTER = "bankSearchFilter";
 
-	/** Name of the bank tag that shows the wardrobe. Only this plugin uses it. */
+	/** The menu option that shows an item's card. */
 	private static final String INFO_OPTION = "Wardrobe info";
 	/** Where the panel's settings are saved, so they survive a restart. */
 	private static final String KEY_FILTER = "wardrobeFilter";
@@ -99,10 +99,15 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 	private static final Set<String> WEAR_ACTIONS = Set.of("Wear", "Wield", "Equip");
 	/** Per account: the wearable items in your bank, so "only my items" works before the bank is opened. */
 	private static final String KEY_OWNED = "ownedWearables";
-	static final String WARDROBE_TAG ="bankviews-wardrobe";
+	/** Name of the bank tag that shows the wardrobe. Only this plugin uses it. */
+	static final String WARDROBE_TAG = "bankviews-wardrobe";
 
-	/** Icons analysed per frame. Small, so working through every item never makes the game stutter. */
-	private static final int COLOURS_PER_FRAME = 6;
+	/**
+	 * Time per client tick for the background work (listing items, working out colours). Small, so it
+	 * never makes the game stutter; it stops early when the time is used up.
+	 */
+	private static final long CATALOG_BUDGET_NANOS = 3_000_000;
+	private static final long COLOUR_BUDGET_NANOS = 2_000_000;
 
 	private static final String WIKI_LOOKUP = "https://oldschool.runescape.wiki/w/Special:Lookup?type=item&id=";
 
@@ -155,6 +160,16 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 	private NavigationButton navButton;
 	private volatile WardrobeFilter wardrobeFilter = WardrobeFilter.DEFAULT;
 	private volatile boolean showWardrobe;
+	/** Whether the wardrobe has been used this session (panel opened, or shown in the bank). Until then it does no work. */
+	private volatile boolean wardrobeActive;
+	/** False once the plugin has stopped, so late background work does nothing. */
+	private volatile boolean running;
+	/** The next refresh with the bank open should switch the bank to the wardrobe (the user asked for it). */
+	private boolean takeOverBank;
+	/** The item list while it's being built, a slice per tick, and the next item id to look at. */
+	private List<WardrobeItem> catalogInProgress;
+	private int catalogNextId;
+	private long catalogStartNanos;
 	/** Every wearable item in the game, built from the local game data the first time it's needed. */
 	private List<WardrobeItem> catalog;
 	/** Wearable items in the bank, or null until the bank has been opened this session. */
@@ -193,6 +208,7 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 			.priority(8)
 			.panel(panel)
 			.build();
+		running = true;
 		clientToolbar.addNavigation(navButton);
 		tagManager.registerTag(WARDROBE_TAG, this::wardrobeContains);
 		labelOverlay.setShowing(this::wardrobeTabOpen);
@@ -203,12 +219,12 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 		wardrobeFilter = WardrobeFilter.decode(configManager.getConfiguration(BankViewsConfig.GROUP, KEY_FILTER));
 		showWardrobe = Boolean.parseBoolean(configManager.getConfiguration(BankViewsConfig.GROUP, KEY_SHOW_IN_BANK));
 		panel.restore(wardrobeFilter, showWardrobe);
-		String size = configManager.getConfiguration(BankViewsConfig.GROUP, KEY_GRID_SIZE);
-		panel.restoreLook(size == null ? 125 : Math.max(100, Math.min(200, Integer.parseInt(size))),
+		panel.restoreLook(savedGridSize(),
 			GridBackground.named(configManager.getConfiguration(BankViewsConfig.GROUP, KEY_GRID_BACKGROUND)));
 		String folded = configManager.getConfiguration(BankViewsConfig.GROUP, KEY_FOLDED);
 		panel.restoreFolded(folded == null || folded.isEmpty()
 			? Collections.emptySet() : new HashSet<>(Arrays.asList(folded.split(","))));
+		wardrobeActive = showWardrobe;
 		if (!showWardrobe)
 		{
 			layoutManager.removeLayout(WARDROBE_TAG);
@@ -225,10 +241,27 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 			{
 				log.warn("Couldn't open the plugin folder", e);
 			}
+			if (!running)
+			{
+				return;
+			}
 			coloursLoaded = true;
 			clientThread.invokeLater(() -> refreshWardrobe(true));
 		});
 		log.debug("Bank Views started");
+	}
+
+	private int savedGridSize()
+	{
+		try
+		{
+			String size = configManager.getConfiguration(BankViewsConfig.GROUP, KEY_GRID_SIZE);
+			return size == null ? 125 : Math.max(100, Math.min(200, Integer.parseInt(size)));
+		}
+		catch (NumberFormatException e)
+		{
+			return 125;
+		}
 	}
 
 	@Override
@@ -238,21 +271,27 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 		tagManager.unregisterTag(WARDROBE_TAG);
 		overlayManager.remove(labelOverlay);
 		labelOverlay.setSections(Collections.emptyList());
+		running = false;
 		panel = null;
 		navButton = null;
 		showWardrobe = false;
+		wardrobeActive = false;
 		wardrobeFilter = WardrobeFilter.DEFAULT;
 		coloursLoaded = false;
-		layoutManager.removeLayout(WARDROBE_TAG);
-		saveColours();
+		// Saves what was worked out, then frees the memory.
+		saveColours(true);
 
-		// The rest is client-thread state.
+		// The rest is client-thread state. Closing the tab and removing its layout happen here, after
+		// any refresh already running on the client thread, so nothing can save the layout again.
 		clientThread.invoke(() ->
 		{
 			if (WARDROBE_TAG.equals(bankTagsService.getActiveTag()))
 			{
 				bankTagsService.closeBankTag();
 			}
+			layoutManager.removeLayout(WARDROBE_TAG);
+			takeOverBank = false;
+			catalogInProgress = null;
 			catalog = null;
 			ownedIds = null;
 			ownedQuantities = Collections.emptyMap();
@@ -331,11 +370,27 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 	@Override
 	public void wardrobeChanged(WardrobeFilter filter, boolean showInBank)
 	{
+		// The panel only calls this after typing has paused, so this is one save per real change.
 		wardrobeFilter = filter;
 		showWardrobe = showInBank;
+		wardrobeActive = true;
 		configManager.setConfiguration(BankViewsConfig.GROUP, KEY_FILTER, filter.encode());
 		configManager.setConfiguration(BankViewsConfig.GROUP, KEY_SHOW_IN_BANK, String.valueOf(showInBank));
-		clientThread.invokeLater(() -> refreshWardrobe(true));
+		clientThread.invokeLater(() ->
+		{
+			takeOverBank = true;
+			refreshWardrobe(true);
+		});
+	}
+
+	@Override
+	public void panelOpened()
+	{
+		if (!wardrobeActive)
+		{
+			wardrobeActive = true;
+			clientThread.invokeLater(() -> refreshWardrobe(true));
+		}
 	}
 
 	@Override
@@ -369,10 +424,8 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 	@Subscribe
 	public void onConfigChanged(ConfigChanged event)
 	{
-		if (BankViewsConfig.GROUP.equals(event.getGroup()) && !KEY_FILTER.equals(event.getKey())
-			&& !KEY_SHOW_IN_BANK.equals(event.getKey()) && !KEY_OWNED.equals(event.getKey())
-			&& !KEY_GRID_SIZE.equals(event.getKey()) && !KEY_GRID_BACKGROUND.equals(event.getKey())
-			&& !KEY_FOLDED.equals(event.getKey()))
+		// Only the visible setting changes the view; the rest of the group is saved panel state.
+		if (BankViewsConfig.GROUP.equals(event.getGroup()) && BankViewsConfig.MAX_ITEMS_KEY.equals(event.getKey()))
 		{
 			clientThread.invokeLater(() -> refreshWardrobe(true));
 		}
@@ -383,8 +436,9 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 	{
 		if (event.getGroupId() == InterfaceID.BANKMAIN)
 		{
-			// Let the bank and Bank Tags finish opening first. This also closes a leftover wardrobe
-			// tab when the wardrobe is switched off.
+			// Let the bank and Bank Tags finish opening first. Opening the bank shows the wardrobe when
+			// it's switched on, and closes a leftover wardrobe tab when it's off.
+			takeOverBank = true;
 			clientThread.invokeLater(() -> refreshWardrobe(true));
 		}
 	}
@@ -396,7 +450,8 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 		if (containerId == InventoryID.BANK)
 		{
 			bankQuantities = wearables(event.getItemContainer());
-			if (!bankQuantities.equals(savedOwned))
+			// Saved only when which items you have changes, not on every quantity change.
+			if (savedOwned == null || !bankQuantities.keySet().equals(savedOwned.keySet()))
 			{
 				saveOwned(bankQuantities);
 			}
@@ -440,11 +495,14 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 	public void onRuneScapeProfileChanged(RuneScapeProfileChanged event)
 	{
 		// A different account: forget the last one's bank and load this one's.
-		ownedIds = null;
-		ownedQuantities = Collections.emptyMap();
-		bankQuantities = null;
-		savedOwned = null;
-		loadOwned();
+		clientThread.invokeLater(() ->
+		{
+			ownedIds = null;
+			ownedQuantities = Collections.emptyMap();
+			bankQuantities = null;
+			savedOwned = null;
+			loadOwned();
+		});
 	}
 
 	/** Loads the bank contents saved for this account, if the bank hasn't been seen yet this session. */
@@ -489,12 +547,18 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 	@Subscribe
 	public void onClientTick(ClientTick event)
 	{
+		if (catalogInProgress != null)
+		{
+			continueCatalog();
+			return;
+		}
 		if (colourQueue.isEmpty() || client.getGameState() != GameState.LOGGED_IN)
 		{
 			return;
 		}
 
-		for (int i = 0; i < COLOURS_PER_FRAME && !colourQueue.isEmpty(); i++)
+		long start = System.nanoTime();
+		while (!colourQueue.isEmpty() && System.nanoTime() - start < COLOUR_BUDGET_NANOS)
 		{
 			int id = colourQueue.pollFirst();
 			if (!colourStore.has(id))
@@ -679,11 +743,18 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 		boolean bankOpen = isBankOpen();
 		if (!showWardrobe)
 		{
+			takeOverBank = false;
 			labelOverlay.setSections(Collections.emptyList());
 			if (bankOpen && WARDROBE_TAG.equals(bankTagsService.getActiveTag()))
 			{
 				bankTagsService.closeBankTag();
 			}
+		}
+
+		if (!wardrobeActive)
+		{
+			// Nothing is worked out until the wardrobe is first used.
+			return;
 		}
 
 		if (client.getGameState() != GameState.LOGGED_IN && catalog == null)
@@ -694,9 +765,12 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 
 		if (catalog == null)
 		{
-			catalog = buildCatalog();
+			startCatalog();
+			updateStatus("Listing wearable items...");
+			return;
 		}
 		fillColourQueue();
+		long refreshStart = System.nanoTime();
 
 		WardrobeFilter filter = wardrobeFilter;
 		if (filter.isOwnedOnly() && ownedIds == null)
@@ -767,22 +841,27 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 			}
 			labelOverlay.setSections(sections);
 
-			if (!Arrays.equals(layout, savedLayout))
+			// Bank Tags reads layouts from config, so the wardrobe's layout is saved there: only while
+			// the bank is open, only when it changes, and it's removed when the plugin stops.
+			boolean wardrobeShowing = WARDROBE_TAG.equals(bankTagsService.getActiveTag());
+			if (bankOpen && (takeOverBank || wardrobeShowing))
 			{
-				// Bank Tags reads layouts from config, so the wardrobe's current layout is saved there.
-				// It is only written when the result changes, and removed when the plugin stops.
-				layoutManager.saveLayout(new Layout(WARDROBE_TAG, layout));
-				savedLayout = layout;
-			}
-
-			if (bankOpen)
-			{
+				if (!Arrays.equals(layout, savedLayout))
+				{
+					layoutManager.saveLayout(new Layout(WARDROBE_TAG, layout));
+					savedLayout = layout;
+				}
+				// Switches to the wardrobe only when you asked for it; otherwise it just redraws it if
+				// it's already showing, and leaves your other tabs alone.
 				bankTagsService.openBankTag(WARDROBE_TAG, BankTagsService.OPTION_HIDE_TAG_NAME);
+				takeOverBank = false;
 			}
 		}
 
 		updateCounts(result);
 		updateStatus(statusText(result, total, limit, bankOpen, filter));
+		log.debug("Wardrobe refresh: {} of {} items in {} ms", total, catalog.size(),
+			(System.nanoTime() - refreshStart) / 1_000_000);
 	}
 
 	private String statusText(WardrobeView.Result result, int total, int limit, boolean bankOpen, WardrobeFilter filter)
@@ -822,36 +901,62 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 		return text.toString();
 	}
 
-	/** Every wearable item, from the game data already on this computer. */
-	private List<WardrobeItem> buildCatalog()
+	/**
+	 * Starts listing every wearable item from the game data already on this computer. It's done a
+	 * slice per client tick (see onClientTick), so the game never stalls.
+	 */
+	private void startCatalog()
 	{
-		List<WardrobeItem> items = new ArrayList<>();
-		int itemCount = client.getItemCount();
-		for (int id = 0; id < itemCount; id++)
+		if (catalogInProgress == null)
 		{
-			if (!isWearable(id))
-			{
-				continue;
-			}
-			ItemStats stats = itemManager.getItemStats(id);
-
-			ItemComposition comp = itemManager.getItemComposition(id);
-			String name = comp.getName();
-			if (comp.getNote() != -1 || comp.getPlaceholderTemplateId() != -1
-				|| name == null || name.isEmpty() || "null".equalsIgnoreCase(name))
-			{
-				continue;
-			}
-
-			ItemEquipmentStats equipment = stats.getEquipment();
-			if (equipment.getSlot() < 0)
-			{
-				continue;
-			}
-			items.add(new WardrobeItem(id, name, equipment.getSlot(), equipment.isTwoHanded(), comp.getHaPrice()));
+			catalogInProgress = new ArrayList<>();
+			catalogNextId = 0;
+			catalogStartNanos = System.nanoTime();
 		}
-		log.debug("Wardrobe catalog: {} wearable items", items.size());
-		return items;
+	}
+
+	private void continueCatalog()
+	{
+		long start = System.nanoTime();
+		int itemCount = client.getItemCount();
+		while (catalogNextId < itemCount && System.nanoTime() - start < CATALOG_BUDGET_NANOS)
+		{
+			WardrobeItem item = catalogItem(catalogNextId++);
+			if (item != null)
+			{
+				catalogInProgress.add(item);
+			}
+		}
+		if (catalogNextId >= itemCount)
+		{
+			catalog = catalogInProgress;
+			catalogInProgress = null;
+			log.debug("Wardrobe catalog: {} wearable items in {} ms", catalog.size(),
+				(System.nanoTime() - catalogStartNanos) / 1_000_000);
+			refreshWardrobe(true);
+		}
+	}
+
+	/** @return the item if it's a real, wearable item; otherwise null */
+	private WardrobeItem catalogItem(int id)
+	{
+		if (!isWearable(id))
+		{
+			return null;
+		}
+		ItemComposition comp = itemManager.getItemComposition(id);
+		String name = comp.getName();
+		if (comp.getNote() != -1 || comp.getPlaceholderTemplateId() != -1
+			|| name == null || name.isEmpty() || "null".equalsIgnoreCase(name))
+		{
+			return null;
+		}
+		ItemEquipmentStats equipment = itemManager.getItemStats(id).getEquipment();
+		if (equipment.getSlot() < 0)
+		{
+			return null;
+		}
+		return new WardrobeItem(id, name, equipment.getSlot(), equipment.isTwoHanded(), comp.getHaPrice());
 	}
 
 	/** Queues every catalog item once colours have loaded from disk, so nothing is analysed twice. */
@@ -899,6 +1004,12 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 
 	private void saveColours()
 	{
+		saveColours(false);
+	}
+
+	/** Saves on the executor, never the client thread. @param thenClear also free the memory afterwards */
+	private void saveColours(boolean thenClear)
+	{
 		executor.execute(() ->
 		{
 			try
@@ -908,6 +1019,10 @@ public class BankViewsPlugin extends Plugin implements WardrobePanel.Listener
 			catch (IOException e)
 			{
 				log.warn("Couldn't open the plugin folder", e);
+			}
+			if (thenClear)
+			{
+				colourStore.clear();
 			}
 		});
 	}

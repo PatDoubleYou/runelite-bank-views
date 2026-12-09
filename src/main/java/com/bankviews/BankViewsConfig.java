@@ -9,10 +9,11 @@ import net.runelite.client.config.Range;
 public interface BankViewsConfig extends Config
 {
 	String GROUP = "bankviews";
+	String MAX_ITEMS_KEY = "wardrobeMaxItems";
 
 	@Range(min = 50, max = 3000)
 	@ConfigItem(
-		keyName = "wardrobeMaxItems",
+		keyName = MAX_ITEMS_KEY,
 		name = "Wardrobe item limit",
 		description = "The most items the wardrobe puts in the bank at once. Higher numbers show more of the"
 			+ " every-item view but can make the bank slower to open.",

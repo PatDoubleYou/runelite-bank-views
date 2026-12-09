@@ -42,7 +42,6 @@ public class ColourAnalyzerTest
 		assertEquals(60, colours.getShares().get(0).getPercent());
 		assertEquals(NamedColour.YELLOW, colours.getShares().get(1).getColour());
 		assertEquals(NamedColour.GREY, colours.getShares().get(2).getColour());
-		assertEquals("Mostly red (60%), also yellow (25%) and grey (15%)", colours.describe());
 	}
 
 	@Test

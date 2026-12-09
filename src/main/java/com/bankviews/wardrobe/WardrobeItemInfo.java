@@ -15,7 +15,7 @@ public class WardrobeItemInfo
 	/** Grand Exchange price, or 0 if it has none. */
 	long gePrice;
 	int highAlch;
-	/** How many are in your bank; 0 if none (or the bank hasn't been opened yet). */
+	/** How many you have: bank, worn and inventory together. 0 if none, or the bank isn't known yet. */
 	int bankQuantity;
 	boolean members;
 	boolean tradeable;

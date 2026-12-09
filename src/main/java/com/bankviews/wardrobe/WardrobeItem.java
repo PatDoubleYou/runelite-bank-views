@@ -2,6 +2,8 @@ package com.bankviews.wardrobe;
 
 import java.util.Locale;
 import java.util.regex.Pattern;
+import lombok.EqualsAndHashCode;
+import lombok.ToString;
 import lombok.Value;
 
 /** One wearable item in the game, as the wardrobe sees it. */
@@ -20,11 +22,29 @@ public class WardrobeItem
 	int slotIdx;
 	boolean twoHanded;
 	int highAlch;
-
+	/** The name in lower case, worked out once because every refresh compares names. */
+	@EqualsAndHashCode.Exclude
+	@ToString.Exclude
+	String lowerName;
 	/** The name without charge or wear numbers, lower case, so variants of one item group together. */
+	@EqualsAndHashCode.Exclude
+	@ToString.Exclude
+	String baseName;
+
+	public WardrobeItem(int id, String name, int slotIdx, boolean twoHanded, int highAlch)
+	{
+		this.id = id;
+		this.name = name;
+		this.slotIdx = slotIdx;
+		this.twoHanded = twoHanded;
+		this.highAlch = highAlch;
+		this.lowerName = name.toLowerCase(Locale.ROOT);
+		this.baseName = baseName(name);
+	}
+
 	public String baseName()
 	{
-		return baseName(name);
+		return baseName;
 	}
 
 	static String baseName(String name)

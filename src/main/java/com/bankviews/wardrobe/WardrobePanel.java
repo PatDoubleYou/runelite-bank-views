@@ -34,6 +34,7 @@ import javax.swing.JSeparator;
 import javax.swing.JSlider;
 import javax.swing.ScrollPaneConstants;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import net.runelite.api.EquipmentInventorySlot;
@@ -66,6 +67,9 @@ public class WardrobePanel extends PluginPanel
 
 		/** Sections were folded or unfolded; these are the folded ones. */
 		void foldedChanged(Set<String> folded);
+
+		/** The panel was opened. The wardrobe does no work until it's first used. */
+		void panelOpened();
 	}
 
 	/** Slot squares in the same places as the game's equipment screen; null cells are empty. */
@@ -96,6 +100,7 @@ public class WardrobePanel extends PluginPanel
 	private final ItemGrid grid;
 	/** True while restoring saved settings, so that doesn't count as a change. */
 	private boolean restoring;
+	private final Timer typingPause = new Timer(300, e -> changed());
 	private final Map<String, Fold> folds = new LinkedHashMap<>();
 
 	public WardrobePanel(Listener listener, ItemManager itemManager, SpriteManager spriteManager)
@@ -103,6 +108,7 @@ public class WardrobePanel extends PluginPanel
 		this.listener = listener;
 		this.card = new ItemCard(itemManager, listener::openWiki);
 		this.grid = new ItemGrid(itemManager, listener::showInfo);
+		typingPause.setRepeats(false);
 
 		setLayout(new BorderLayout());
 		setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
@@ -140,26 +146,25 @@ public class WardrobePanel extends PluginPanel
 		nameField.setIcon(IconTextField.Icon.SEARCH);
 		nameField.setPreferredSize(new Dimension(10, 30));
 		nameField.setMaximumSize(new Dimension(Integer.MAX_VALUE, 30));
-		nameField.addClearListener(this::changed);
 		nameField.setToolTipText("Only items whose name contains this");
 		nameField.getDocument().addDocumentListener(new DocumentListener()
 		{
 			@Override
 			public void insertUpdate(DocumentEvent e)
 			{
-				changed();
+				typed();
 			}
 
 			@Override
 			public void removeUpdate(DocumentEvent e)
 			{
-				changed();
+				typed();
 			}
 
 			@Override
 			public void changedUpdate(DocumentEvent e)
 			{
-				changed();
+				typed();
 			}
 		});
 		search.add(left(nameField));
@@ -261,6 +266,21 @@ public class WardrobePanel extends PluginPanel
 			grid.add(swatch);
 		}
 		return grid;
+	}
+
+	/** Waits for a pause in typing, so the wardrobe updates (and saves) once per word, not per letter. */
+	private void typed()
+	{
+		if (!restoring)
+		{
+			typingPause.restart();
+		}
+	}
+
+	@Override
+	public void onActivate()
+	{
+		listener.panelOpened();
 	}
 
 	private void changed()

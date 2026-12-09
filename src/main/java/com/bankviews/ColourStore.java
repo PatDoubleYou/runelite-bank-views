@@ -33,11 +33,6 @@ class ColourStore
 		return colours.containsKey(itemId);
 	}
 
-	int size()
-	{
-		return colours.size();
-	}
-
 	void put(int itemId, ItemColours itemColours)
 	{
 		colours.put(itemId, itemColours);

@@ -3,7 +3,6 @@ package com.bankviews.wardrobe;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 import lombok.Value;
 
 /**
@@ -33,32 +32,6 @@ public class ItemColours
 	public NamedColour main()
 	{
 		return shares.isEmpty() ? null : shares.get(0).getColour();
-	}
-
-	public boolean has(NamedColour colour)
-	{
-		return shares.stream().anyMatch(s -> s.getColour() == colour);
-	}
-
-	/** "Mostly red (62%), also yellow (25%) and grey (13%)". */
-	public String describe()
-	{
-		if (shares.isEmpty())
-		{
-			return "No colour";
-		}
-
-		StringBuilder text = new StringBuilder("Mostly ").append(phrase(shares.get(0)));
-		for (int i = 1; i < shares.size(); i++)
-		{
-			text.append(i == 1 ? ", also " : " and ").append(phrase(shares.get(i)));
-		}
-		return text.toString();
-	}
-
-	private static String phrase(Share share)
-	{
-		return share.getColour().getDisplayName().toLowerCase(Locale.ROOT) + " (" + share.getPercent() + "%)";
 	}
 
 	/** Saved form: {@code rainbowKey;COLOUR:percent,COLOUR:percent}. */

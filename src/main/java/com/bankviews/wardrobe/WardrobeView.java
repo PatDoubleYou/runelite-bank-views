@@ -10,7 +10,6 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.IntFunction;
@@ -156,7 +155,7 @@ public final class WardrobeView
 	{
 		Comparator<WardrobeItem> byGroup = Comparator.comparingInt(i -> groupKey(filter, lookup, i));
 		Comparator<WardrobeItem> byName = Comparator
-			.comparing((WardrobeItem i) -> i.getName().toLowerCase(Locale.ROOT))
+			.comparing(WardrobeItem::getLowerName)
 			.thenComparingInt(WardrobeItem::getId);
 
 		Comparator<WardrobeItem> bySort;
